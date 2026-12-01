@@ -1,21 +1,18 @@
 import { logger } from './logger.js';
 import { loadQrCodeGen } from './vendor-loader.js';
 
-// Share a profile as a QR code + short link.
+// Share a profile as a QR code + link.
 //
-// The profile itself still travels gzipped and base64url'd, same as always.
-// What changed: instead of putting that payload straight in the URL fragment
-// (`https://…/#H4sIA…`, 700-2000+ characters — fine for a camera, useless
-// pasted into a chat), it is POSTed once to the caprover-share app's
-// short-link store (caprover-share/server.js) and the `.../s/<id>` that comes
-// back is what gets QR-coded and copied. See that file's header for what the
-// store does and does not guarantee (no auth, no expiry).
+// The profile travels gzipped and base64url'd in the URL fragment
+// (`https://…/#H4sIA…`, 700-2000+ characters — fine for a camera, ugly pasted
+// into a chat). The decoder (docs/share.html) reads it with no server involved
+// at all, which is what lets the receiver page sit on GitHub Pages.
 //
-// If the store is unreachable (offline, CORS, deploy down), buildShareUrl
-// falls back to the old self-contained long link — still a fragment the
-// decoder (docs/share.html) reads with no server involved at all, just capped
-// by the QR byte budget below. `notes` is dropped only in that fallback, and
-// only if the profile still doesn't fit.
+// Short links (`.../s/<id>`) are a shortening layer on top: POST the fragment
+// once, QR-code the id that comes back. They need a writable store, so they
+// are off while the receiver is on static hosting — see SHORT_LINK_BASE below.
+// `notes` is dropped only on the long path, and only if the profile still
+// doesn't fit the QR budget.
 //
 // Profiles compress hard — every profile bundled with this skin lands between
 // 448 and 1992 bytes against a 2953-byte QR budget — so the fallback link
@@ -26,16 +23,23 @@ import { loadQrCodeGen } from './vendor-loader.js';
 // plain <script> global is visible to modules the same way ReconnectingWebSocket
 // and EasyMDE are used elsewhere in this codebase.
 
-// Receiver page. Serves docs/share.html — deployed to CapRover from
-// caprover-share/ (as index.html, hence the bare trailing slash), with the same
-// file also published on GitHub Pages at
-// https://allofmeng.github.io/MSL/share.html as a mirror.
+// Receiver page: docs/share.html, served by GitHub Pages straight out of this
+// repo (repo Settings → Pages → main /docs). The CapRover deploy it used to
+// live on (caprover-share/, kept for reference) is gone; Pages needs no server,
+// no container and no renewal, because the whole decode happens client-side
+// from the URL fragment.
 //
-// Self-hosted rather than on Pages because *.github.io is unreliable from
-// mainland China, and the sender cannot know where the scanner will be. Any
-// copy of the page decodes any link: the profile is in the fragment, so a host
-// change never invalidates a code that is already out there.
-export const SHARE_BASE_URL = 'https://qrshare.c48.cal.decentespresso.com/';
+// Any copy of the page decodes any link — the profile is in the fragment — so
+// a host change never invalidates a code that is already out there.
+export const SHARE_BASE_URL = 'https://allofmeng.github.io/MSL/share.html';
+
+// Short-link store base (must end in '/'), or null to turn short links off.
+// GitHub Pages serves the receiver page but is static — it cannot accept the
+// POST — so the store is the Cloudflare Worker in cf-share/, deployed here.
+// Setting this to null is a safe fallback at any time: every link becomes the
+// self-contained long one again, which still works with no server at all,
+// just at 700-2000 characters and a QR code twice as dense.
+const SHORT_LINK_BASE = 'https://msl-share.decent-lungo.workers.dev/';
 
 // QR byte mode at LOW ecc tops out at 2953 bytes. qrcodegen raises the error
 // correction for free when the data leaves room, so LOW is a floor on quality,
@@ -112,11 +116,12 @@ async function encodeBody(text) {
 // null on any failure — offline, CORS, store down. A nicety the feature
 // should degrade past, never break on.
 async function shorten(fragment) {
+    if (!SHORT_LINK_BASE) return null;
     try {
-        const res = await fetch(`${SHARE_BASE_URL}api/s`, { method: 'POST', body: fragment });
+        const res = await fetch(`${SHORT_LINK_BASE}api/s`, { method: 'POST', body: fragment });
         if (!res.ok) return null;
         const id = (await res.text()).trim();
-        return id ? `${SHARE_BASE_URL}s/${id}` : null;
+        return id ? `${SHORT_LINK_BASE}s/${id}` : null;
     } catch (e) {
         logger.warn('Short link store unreachable, using the long link:', e);
         return null;

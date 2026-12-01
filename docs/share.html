@@ -10,12 +10,13 @@
      POSTs the decoded profile to the Decaid gateway on the *same device* the
      page is running on (loopback only), so a friend scanning your QR code on
      their own tablet can push it straight in instead of download-then-upload
-     — fires only on that explicit tap. 'self' is the short-link store
-     (server.js on this same app, see its POST /api/s) that "Share this
-     profile" uses to turn a long fragment link into a short one — fires only
-     when re-sharing a profile from this page. Every other host stays
-     unreachable — this is not a general-purpose connect-src. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self' http://localhost:* http://127.0.0.1:* http://[::1]:*; form-action 'none'; base-uri 'none'">
+     — fires only on that explicit tap. msl-share.decent-lungo.workers.dev is
+     the short-link store (cf-share/worker.js in the skin repo, see its POST
+     /api/s) that "Share this profile" uses to turn a long fragment link into
+     a short one — fires only when re-sharing a profile from this page. The
+     page's own origin is not in the list: nothing here loads from it.
+     Every other host stays unreachable — this is not a general-purpose connect-src. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://msl-share.decent-lungo.workers.dev http://localhost:* http://127.0.0.1:* http://[::1]:*; form-action 'none'; base-uri 'none'">
 <title>Shared espresso profile</title>
 <style>
   :root {
@@ -1262,18 +1263,24 @@ export async function encodePayload(text) {
     return toBase64Url(new Uint8Array(await new Response(stream).arrayBuffer()));
 }
 
-// Same short-link store server.js on this app adds for the skin's own share
-// flow (src/modules/qrShare.js) — POST the fragment once, get an id back,
-// `/s/<id>` redirects to `/#<fragment>` so nothing on this page needs to
-// change to read it. Same origin, so a relative fetch — no CORS to worry
-// about here. Best-effort: any failure (offline, store down) falls back to
-// the long self-contained link below, same as before this existed.
+// Short links need a store that can be written to (POST the fragment once, get
+// an id back, `/s/<id>` redirects to the receiver page with that fragment).
+// This page is served by GitHub Pages, which is static and cannot accept the
+// POST — *reading* a link needs no server at all, which is the whole reason
+// the page can live there, but writing one does. That store is the Cloudflare
+// Worker in the skin repo's cf-share/, the same one the skin itself posts to,
+// which is why it is named in connect-src above. Best-effort: set this to
+// null, or let the store go down, and every re-share falls back to the long
+// self-contained link below.
+const SHORT_LINK_BASE = 'https://msl-share.decent-lungo.workers.dev/';
+
 async function shorten(fragment) {
+    if (SHORT_LINK_BASE === null) return null;
     try {
-        const res = await fetch('/api/s', { method: 'POST', body: fragment });
+        const res = await fetch(`${SHORT_LINK_BASE}api/s`, { method: 'POST', body: fragment });
         if (!res.ok) return null;
         const id = (await res.text()).trim();
-        return id ? `${location.href.split('#')[0]}s/${id}` : null;
+        return id ? `${SHORT_LINK_BASE || location.href.split('#')[0]}s/${id}` : null;
     } catch {
         return null;
     }
