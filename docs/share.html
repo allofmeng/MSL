@@ -10,13 +10,13 @@
      POSTs the decoded profile to the Decaid gateway on the *same device* the
      page is running on (loopback only), so a friend scanning your QR code on
      their own tablet can push it straight in instead of download-then-upload
-     — fires only on that explicit tap. msl-share.decent-lungo.workers.dev is
+     — fires only on that explicit tap. s.decent-lungo.workers.dev is
      the short-link store (cf-share/worker.js in the skin repo, see its POST
      /api/s) that "Share this profile" uses to turn a long fragment link into
      a short one — fires only when re-sharing a profile from this page. The
      page's own origin is not in the list: nothing here loads from it.
      Every other host stays unreachable — this is not a general-purpose connect-src. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://msl-share.decent-lungo.workers.dev http://localhost:* http://127.0.0.1:* http://[::1]:*; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src https://s.decent-lungo.workers.dev http://localhost:* http://127.0.0.1:* http://[::1]:*; form-action 'none'; base-uri 'none'">
 <title>Shared espresso profile</title>
 <style>
   :root {
@@ -1272,7 +1272,7 @@ export async function encodePayload(text) {
 // which is why it is named in connect-src above. Best-effort: set this to
 // null, or let the store go down, and every re-share falls back to the long
 // self-contained link below.
-const SHORT_LINK_BASE = 'https://msl-share.decent-lungo.workers.dev/';
+const SHORT_LINK_BASE = 'https://s.decent-lungo.workers.dev/';
 
 async function shorten(fragment) {
     if (SHORT_LINK_BASE === null) return null;
@@ -1685,8 +1685,38 @@ const QR_MODULE_PX = 8;    // backing-store pixels per module; the canvas is
 // a full profile runs to ~150 modules — so the canvas grows with the payload
 // instead of squeezing a dense code into a fixed square nobody can scan.
 const QR_DISPLAY_PX_PER_MODULE = 4;
-const QR_DISPLAY_MIN = 260;
+// Floor raised for short links: a 33-module code (25 plus the quiet zone) drew
+// at 260px, which scans but reads as an afterthought on the page.
+const QR_DISPLAY_MIN = 340;
 const QR_DISPLAY_MAX = 420;
+
+// ---- rounded rendering ------------------------------------------------
+// Cosmetics, with one functional constraint: a scanner samples the *centre* of
+// each module, so a shape centred in its cell reads the same as a square one.
+// Rounding is kept at a radius the dots still touch at, and the three finder
+// patterns are drawn as whole rounded rings rather than 49 separate dots --
+// drawn as dots they lose the solid 3:1:1:1:3 run a decoder locates them by.
+const QR_DOT_RADIUS = 0.42;   // fraction of a module
+const QR_FINDER_SIZE = 7;     // modules per side, fixed by the QR spec
+const QR_FG = '#000';
+const QR_BG = '#fff';
+
+// roundRect is Chrome 99+/Safari 16+. The tablet's WebView is well past that,
+// but a square fallback is two lines and beats an exception on an old one.
+function fillRounded(ctx, x, y, w, h, r) {
+    if (typeof ctx.roundRect !== 'function') {
+        ctx.fillRect(x, y, w, h);
+        return;
+    }
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+}
+
+const finderOrigins = (size) => [[0, 0], [size - QR_FINDER_SIZE, 0], [0, size - QR_FINDER_SIZE]];
+
+const inFinder = (size, x, y) => finderOrigins(size).some(
+    ([fx, fy]) => x >= fx && x < fx + QR_FINDER_SIZE && y >= fy && y < fy + QR_FINDER_SIZE);
 
 // The other half of the round trip: the reader is standing next to someone with
 // a machine, and a camera is the only way across to a device you cannot paste
@@ -1695,9 +1725,15 @@ const QR_DISPLAY_MAX = 420;
 function drawQr(url) {
     const canvas = $('qr');
     if (url.length > QR_BYTE_CAPACITY || typeof qrcodegen !== 'object') return;
+    // A short link is uppercased first: QR's alphanumeric mode ([A-Z0-9 $%*+-./:])
+    // spends 5.5 bits per character where byte mode spends 8, which takes the
+    // same link from 29x29 modules to 25x25. Hosts are case-insensitive and the
+    // store routes its path that way on purpose. Never done to the long
+    // fallback link -- its fragment is case-sensitive base64url.
+    const text = url.startsWith(SHORT_LINK_BASE) ? url.toUpperCase() : url;
     let qr;
     try {
-        qr = qrcodegen.QrCode.encodeText(url, qrcodegen.QrCode.Ecc.LOW);
+        qr = qrcodegen.QrCode.encodeText(text, qrcodegen.QrCode.Ecc.LOW);
     } catch {
         return;
     }
@@ -1710,18 +1746,37 @@ function drawQr(url) {
     // canvas's own 1:1 attribute ratio.
     canvas.style.width = `${display}px`;
     const ctx = canvas.getContext('2d');
-    // White under the whole code including the quiet zone: the card behind it is
-    // dark in dark mode, and a code without its border does not scan.
-    ctx.fillStyle = '#fff';
+    const px = QR_MODULE_PX;
+    const off = QR_QUIET_ZONE * px;
+    // White under the whole code including the quiet zone: a code without its
+    // border does not scan, and the card behind it is dark in dark mode.
+    ctx.fillStyle = QR_BG;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#000';
+
+    ctx.fillStyle = QR_FG;
+    const r = px * QR_DOT_RADIUS;
     for (let y = 0; y < qr.size; y++) {
         for (let x = 0; x < qr.size; x++) {
-            if (qr.getModule(x, y)) {
-                ctx.fillRect((x + QR_QUIET_ZONE) * QR_MODULE_PX, (y + QR_QUIET_ZONE) * QR_MODULE_PX,
-                             QR_MODULE_PX, QR_MODULE_PX);
-            }
+            if (!qr.getModule(x, y) || inFinder(qr.size, x, y)) continue;
+            fillRounded(ctx, off + x * px, off + y * px, px, px, r);
         }
+    }
+    // Ring, hole, pupil -- three concentric rounded squares per finder.
+    for (const [fx, fy] of finderOrigins(qr.size)) {
+        const X = off + fx * px;
+        const Y = off + fy * px;
+        // Radii are capped by geometry, not taste: a corner module's centre sits
+        // 0.5 modules in from the corner, so a radius over ~1.7 modules rounds
+        // past it and turns a module the decoder samples as dark into a white
+        // one. 1.4 keeps every one of the 49 module centres per finder correct
+        // and still reads as a rounded eye. Verified by sampling every module
+        // centre back off the canvas -- 1.8 cost 9 modules across the three.
+        ctx.fillStyle = QR_FG;
+        fillRounded(ctx, X, Y, 7 * px, 7 * px, px * 1.4);
+        ctx.fillStyle = QR_BG;
+        fillRounded(ctx, X + px, Y + px, 5 * px, 5 * px, px * 1.0);
+        ctx.fillStyle = QR_FG;
+        fillRounded(ctx, X + 2 * px, Y + 2 * px, 3 * px, 3 * px, px * 0.8);
     }
     canvas.hidden = false;
 }
