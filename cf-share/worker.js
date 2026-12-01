@@ -29,13 +29,29 @@
 //   npx wrangler login
 //   npx wrangler kv namespace create SHARE     # paste the id into wrangler.toml
 //   npx wrangler deploy
-// then put the printed https://msl-share.<you>.workers.dev/ URL (keep the
-// trailing slash) into SHORT_LINK_BASE in src/modules/qrShare.js.
+// then put the printed https://s.<you>.workers.dev/ URL (keep the trailing
+// slash) into SHORT_LINK_BASE in src/modules/qrShare.js and docs/share.html.
+//
+// The Worker is named "s" to keep the link short enough for a 25x25 QR code --
+// see ID_ALPHABET below. Renaming it changes the host and strands every short
+// link already in the wild, so don't.
 
 const MAX_BODY_BYTES = 200 * 1024;      // profiles compress to ~2KB; generous headroom
-const ID_BYTES = 5;                      // base64url of 5 bytes == 7 chars
 const FRAGMENT_RE = /^[A-Za-z0-9_-]+$/;  // exactly the alphabet toBase64Url() emits
-const ID_RE = /^[A-Za-z0-9_-]{1,16}$/;
+const ID_RE = /^[0-9A-HJKMNP-TV-Z]{7}$/; // must stay in sync with ID_ALPHABET
+
+// Ids are uppercase on purpose, and so is the Worker's own name ("s"), which
+// makes the whole short link spellable in QR's *alphanumeric* mode:
+// [A-Z0-9 $%*+-./:] packs 5.5 bits per character where byte mode spends 8.
+// HTTPS://S.DECENT-LUNGO.WORKERS.DEV/S/XXXXXXX is 44 characters, which fits a
+// version-2 QR code -- 25x25 modules against the 29x29 the same link needed as
+// mixed-case bytes. Lowercase anywhere in the URL silently costs a version, so
+// if this ever gets a vanity domain, keep it uppercase-legal.
+//
+// Crockford's alphabet (no I, L, O, U): 32^7 == 3.4e10 ids, and nothing that
+// misreads when a human copies one out of a chat window by eye.
+const ID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const ID_LENGTH = 7;
 
 // Where /s/<id> sends the browser. The fragment is appended here, so this must
 // be the receiver page itself, not a directory.
@@ -46,17 +62,25 @@ const CORS = { 'Access-Control-Allow-Origin': '*' };
 const text = (body, status = 200, headers = {}) =>
     new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...headers } });
 
-// 2^40 keyspace, so a collision needs ~1M links before it is worth thinking
-// about. Not checked for existence first: KV reads are eventually consistent,
-// so the check would be unreliable anyway.
+// Not checked against the store first: KV reads are eventually consistent, so
+// the check would be unreliable anyway, and 3.4e10 ids means a collision needs
+// hundreds of thousands of links before it is worth thinking about.
+//
+// % 32 over a 256-value byte would bias the first 8 symbols slightly. Masking
+// to 5 bits instead is exact and the alphabet is exactly 32 long, so nothing
+// is rejected or retried.
 function newId() {
-    const bytes = crypto.getRandomValues(new Uint8Array(ID_BYTES));
-    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const bytes = crypto.getRandomValues(new Uint8Array(ID_LENGTH));
+    return Array.from(bytes, (b) => ID_ALPHABET[b & 31]).join('');
 }
 
 export default {
     async fetch(req, env) {
         const { pathname } = new URL(req.url);
+        // Routed case-insensitively because the QR code carries the link
+        // uppercased (see ID_ALPHABET) while the copy button hands out the
+        // lowercase form -- the same link either way, and both have to work.
+        const route = pathname.toLowerCase();
 
         if (req.method === 'OPTIONS') {
             return new Response(null, {
@@ -65,7 +89,7 @@ export default {
             });
         }
 
-        if (req.method === 'POST' && pathname === '/api/s') {
+        if (req.method === 'POST' && route === '/api/s') {
             const fragment = (await req.text()).trim();
             // Validated before it is stored: the only thing this accepts is a
             // base64url payload of a plausible size. Keeps it from being used
@@ -78,8 +102,8 @@ export default {
             return text(id, 200, CORS);
         }
 
-        if (req.method === 'GET' && pathname.startsWith('/s/')) {
-            const id = pathname.slice(3);
+        if (req.method === 'GET' && route.startsWith('/s/')) {
+            const id = pathname.slice(3).toUpperCase();
             if (!ID_RE.test(id)) return text('not found', 404);
             const fragment = await env.SHARE.get(id);
             if (!fragment) return text('not found', 404);
