@@ -1,0 +1,9 @@
+# Deploy with: npx wrangler deploy   (see worker.js's header for the full setup)
+name = "msl-share"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Created by `npx wrangler kv namespace create SHARE` — paste the printed id here.
+[[kv_namespaces]]
+binding = "SHARE"
+id = "2ac90d5d323c46d7a442a40f222ef810"
